@@ -1,0 +1,277 @@
+// OET picture cards: the page. Words: words.json · pictures: pics.json + pics/*.jpg (sheets) · schedule: srs.js
+import * as S from "./srs.js";
+const $ = (s, r = document) => r.querySelector(s);
+const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text != null) x.textContent = text; return x; };
+const btn = (text, cls, fn) => { const b = el("button", cls, text); b.type = "button"; b.onclick = fn; return b; };
+const num = (n) => Number(n).toLocaleString("en");
+const TOUCH = matchMedia("(pointer: coarse)").matches;
+const root = $("#app");
+const GROUPS = { 0: "كل الكلمات", 1: "من امتحانات سابقة", 2: "من نماذج التدريب", 3: "كلمات إضافية" };
+const NEW = [5, 10, 20, 30, 0], REVIEWS = [10, 20, 50, 0], ROUND = 20, GAP = 3, PILE = 50;
+
+let words = [], byId = new Map(), pics = { cols: 1, rows: 1, items: {} };
+let P = {}, T = {}, prefs = { group: 0, per: 20, reviews: 0, ar: false }, screen = null, onKey = null;
+
+// ───── what is kept: at once in this browser, and in the page's own private store so every device has it ─────
+const KEY = "oet-cards:1", PREFS = "oet-cards:prefs", CHUNK = 100;
+const local = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* full or blocked */ } } };
+let docs = null, dirty = new Set(), timer = 0, writing = false;
+const chunkOf = (id) => Math.floor(id / CHUNK);
+const syncLine = (t) => { const n = $("#sync"); if (n) n.textContent = t; };
+let syncText = "التقدّم محفوظ في هذا المتصفح.";
+const setSync = (t) => { syncText = t; syncLine(t); };
+// T: words whose answer was undone (kept with its time, so another device does not bring the answer back)
+const sift = (all) => { P = {}; T = {}; for (const [k, v] of Object.entries(all || {})) (v.gone ? T : P)[k] = v; };
+function keep(id, p) {
+  delete P[id]; delete T[id]; (p.gone ? T : P)[id] = p; local.set(KEY, { ...P, ...T }); dirty.add(chunkOf(id));
+  clearTimeout(timer); timer = setTimeout(flush, 1500);
+}
+const savePrefs = () => local.set(PREFS, prefs);
+async function flush() {
+  if (!docs || writing || !dirty.size) return;
+  writing = true;
+  for (const c of [...dirty]) {
+    dirty.delete(c);
+    const part = Object.fromEntries(Object.entries({ ...P, ...T }).filter(([id]) => chunkOf(+id) === c));
+    try { await docs(c).set({ w: JSON.stringify(part) }); setSync("التقدّم محفوظ في حسابك، ويظهر على كل أجهزتك."); }
+    catch { dirty.add(c); setSync("تعذّر الحفظ في حسابك الآن. التقدّم محفوظ في هذا المتصفح، وتُعاد المحاولة."); clearTimeout(timer); timer = setTimeout(flush, 30000); break; }
+  }
+  writing = false;
+}
+async function connect() {
+  const c = window.claude; if (!c?.use) return;
+  const [db, user] = await Promise.all([c.use("db"), c.use("user")]);
+  const me = db && user ? await user.id() : null;
+  if (!me) return;
+  const at = (n) => db.doc(`data/users/${me}/p${String(n).padStart(2, "0")}`);
+  const pull = async () => {
+    const got = await Promise.all(Array.from({ length: chunkOf(words.length - 1) + 1 }, (_, n) => at(n).get()));
+    let theirs = {};
+    for (const s of got) if (s.exists) { try { Object.assign(theirs, JSON.parse(s.data().w)); } catch { /* not ours */ } }
+    const mine = { ...P, ...T }; sift(S.merge(theirs, mine)); local.set(KEY, { ...P, ...T });
+    for (const id of Object.keys(mine)) if ((theirs[id]?.at || 0) < (mine[id].at || 0)) dirty.add(chunkOf(+id));
+  };
+  await pull(); docs = at; setSync("التقدّم محفوظ في حسابك، ويظهر على كل أجهزتك."); flush();
+  if (screen === "home" && !typing()) home();
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) flush(); else pull().then(() => { flush(); if (screen === "home" && !typing()) home(); }).catch(() => {});
+  });
+}
+const typing = () => !!document.activeElement?.matches?.("input");
+
+// ───── sound: the device's own British voice ─────
+let voice = null;
+const synth = window.speechSynthesis;
+const pickVoice = () => { const v = synth?.getVoices() || []; voice = v.find((x) => x.lang === "en-GB" && /Daniel|Serena|Kate|Google|Sonia/.test(x.name)) || v.find((x) => x.lang === "en-GB") || v.find((x) => /^en/.test(x.lang)) || null; };
+if (synth) { pickVoice(); synth.addEventListener?.("voiceschanged", pickVoice); }
+const say = (...parts) => {
+  if (!synth) return;
+  synth.cancel();
+  for (const t of parts) { const u = new SpeechSynthesisUtterance(t); u.lang = voice?.lang || "en-GB"; if (voice) u.voice = voice; u.rate = 0.92; synth.speak(u); }
+};
+const spoken = (w) => S.formsOf(w.w)[0];
+const ICON = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></svg>';
+const ear = (label, ...parts) => { const b = btn("", "ear", () => say(...parts)); b.innerHTML = ICON; b.setAttribute("aria-label", label); return b; };
+
+// ───── a card's parts ─────
+const sheetUrl = (n) => `pics/s${String(n).padStart(3, "0")}.jpg`;
+const loaded = new Map();
+const sheet = (n) => { if (!loaded.has(n)) loaded.set(n, new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(); i.onerror = () => { loaded.delete(n); no(); }; i.src = sheetUrl(n); })); return loaded.get(n); };
+const ahead = (ids) => { for (const id of ids) { const p = pics.items[id]; if (p) sheet(p.s).catch(() => {}); } };
+function picture(w, named) {
+  const box = el("figure", "pic"), p = pics.items[w.id];
+  if (!p) { box.classList.add("none"); box.append(el("span", "", "لا توجد صورة لهذه الكلمة بعد")); return box; }
+  const img = el("div", "img"), { cols, rows } = pics;
+  img.setAttribute("role", "img"); img.setAttribute("aria-label", named ? w.w : "Picture for this word");
+  img.style.backgroundSize = `${cols * 100}% ${rows * 100}%`;
+  img.style.backgroundPosition = `${cols > 1 ? (100 * (p.i % cols)) / (cols - 1) : 0}% ${rows > 1 ? (100 * Math.floor(p.i / cols)) / (rows - 1) : 0}%`;
+  box.append(img); box.classList.add("wait");
+  sheet(p.s).then(() => { img.style.backgroundImage = `url("${sheetUrl(p.s)}")`; box.classList.remove("wait"); }, () => { box.classList.remove("wait"); box.classList.add("none"); box.replaceChildren(btn("لم تُحمّل الصورة. أعد المحاولة", "tool", () => box.replaceWith(picture(w, named)))); });
+  if (p.u && /^https:\/\//.test(p.u)) { const a = el("a", "credit", p.c || "Source"); a.href = p.u; a.target = "_blank"; a.rel = "noopener noreferrer"; a.dir = "ltr"; box.append(a); }
+  return box;
+}
+function sentence(w, hide) {
+  const p = el("p", "sentence");
+  if (!w.gp) { p.append(hide ? "" : w.x); return p; }
+  const [a, b] = w.gp;
+  p.append(w.x.slice(0, a), hide ? Object.assign(el("span", "gap"), { ariaLabel: "missing word" }) : el("mark", "", w.x.slice(a, b)), w.x.slice(b));
+  return p;
+}
+function arabic(w) {
+  const box = el("div", "ar"), text = el("p", "", w.ar);
+  const b = btn("", "tool", () => { prefs.ar = !prefs.ar; savePrefs(); paint(); });
+  const paint = () => { text.hidden = !prefs.ar; b.textContent = prefs.ar ? "أخفِ العربية" : "أظهر العربية"; b.setAttribute("aria-expanded", String(prefs.ar)); };
+  box.append(b, text); paint(); return box;
+}
+const card = (cls = "") => { const c = el("article", `card ${cls}`); c.dir = "ltr"; c.lang = "en"; return c; };
+function back(w, c) {
+  const head = el("div", "head"); head.append(el("h2", "word", w.w), ear("استمع إلى الكلمة", spoken(w)));
+  const s = sentence(w, false); s.append(" ", ear("استمع إلى الجملة", w.x));
+  c.append(head, picture(w, true), el("p", "def", w.d), s);
+  if (w.sy) { const p = el("p", "similar"); p.append(el("b", "", "Similar: "), w.sy); c.append(p); }
+  c.append(arabic(w));
+}
+const show = (name, ...nodes) => { screen = name; root.className = name; root.replaceChildren(...nodes); scrollTo(0, 0); };
+const topBar = (close, text, extra) => { const t = el("div", "top"); const x = btn("إغلاق", "tool", close); t.append(x, el("span", "", text)); if (extra) t.append(extra); return t; };
+
+// ───── numbers ─────
+const mine = () => (prefs.group ? words.filter((w) => w.g === prefs.group) : words);
+function counts(list = mine(), day = S.dayOf()) {
+  const c = { total: list.length, fresh: 0, learning: 0, learned: 0, due: 0, newToday: 0, today: 0 };
+  for (const w of list) {
+    const p = P[w.id];
+    if (!p) { c.fresh++; continue; }
+    if (S.isLearned(p)) c.learned++; else c.learning++;
+    if (S.isDue(p, day)) c.due++;
+    if (p.first === day && !p.known) c.newToday++;
+    if (p.last === day) c.today++;
+  }
+  return c;
+}
+function plan(more = false) {
+  const day = S.dayOf(), list = mine(), c = counts(list, day);
+  const due = list.filter((w) => S.isDue(P[w.id], day)).sort((a, b) => (P[a.id].due < P[b.id].due ? -1 : P[a.id].due > P[b.id].due ? 1 : a.id - b.id)).map((w) => w.id);
+  const room = due.length > PILE ? 0 : prefs.per === 0 || more ? ROUND : Math.max(0, prefs.per - c.newToday);
+  return { due: prefs.reviews ? due.slice(0, prefs.reviews) : due, waiting: due.length, fresh: list.filter((w) => !P[w.id]).slice(0, room).map((w) => w.id) };
+}
+
+// ───── home ─────
+let query = "", shown = 30;
+function home() {
+  onKey = null; run = null; flip = null;
+  const c = counts(), p = plan(), n = p.due.length + p.fresh.length;
+  const stats = el("div", "stats");
+  for (const [v, t, k] of [[c.learned, "تعلّمتها", "ok"], [c.learning, "قيد التعلّم", ""], [c.fresh, "جديدة", ""]]) { const s = el("div", k); s.append(el("b", "", num(v)), el("span", "", t)); stats.append(s); }
+  const bar = el("div", "bar"); bar.setAttribute("aria-hidden", "true");
+  for (const [v, k] of [[c.learned, "ok"], [c.learning, "mid"]]) { const i = el("i", k); i.style.width = `${(100 * v) / (c.total || 1)}%`; bar.append(i); }
+  const go = btn(n ? `ابدأ: ${num(p.due.length)} مراجعة و${num(p.fresh.length)} جديدة` : c.fresh && p.waiting === 0 ? "أنهيت بطاقات اليوم. خذ كلمات أخرى" : "أنهيت بطاقات اليوم", "key", () => start(!n));
+  go.disabled = !n && !c.fresh;
+  const look = btn("تصفّح سريع: أعرفها أو لا أعرفها", "cap", browse); look.disabled = !c.fresh;
+  const seg = (title, items, now, set) => {
+    const f = el("fieldset", "seg"); f.append(el("legend", "", title));
+    for (const [v, t] of items) { const b = btn(t, v === now ? "on" : "", () => { set(v); savePrefs(); home(); }); b.setAttribute("aria-pressed", String(v === now)); f.append(b); }
+    return f;
+  };
+  const opts = el("details", "opts"); opts.append(el("summary", "", "إعدادات الجولة"),
+    seg("كلمات جديدة في اليوم", NEW.map((k) => [k, k ? num(k) : "بلا حدّ"]), prefs.per, (v) => { prefs.per = v; optsOpen = true; }),
+    seg("مراجعات في الجولة", REVIEWS.map((k) => [k, k ? num(k) : "الكل"]), prefs.reviews, (v) => { prefs.reviews = v; optsOpen = true; }));
+  opts.open = optsOpen; opts.ontoggle = () => { optsOpen = opts.open; };
+  const find = el("input"); find.id = "find"; find.type = "search"; find.placeholder = "ابحث بالإنجليزية أو العربية"; find.setAttribute("aria-label", "ابحث في الكلمات"); find.value = query; find.dir = "auto"; find.autocapitalize = "off";
+  const list = el("div", "list"); find.oninput = () => { query = find.value; shown = 30; drawList(list); };
+  const side = el("section", "side"), lib = el("section", "lib");
+  side.append(stats, bar, go, look, seg("أيّ كلمات؟", Object.entries(GROUPS).map(([k, t]) => [+k, t]), prefs.group, (v) => { prefs.group = v; shown = 30; }), opts,
+    el("p", "note", p.waiting > PILE ? `لديك ${num(p.waiting)} مراجعة منتظرة، فلن تُضاف كلمات جديدة حتى تنزل إلى ${PILE} أو أقل.` : "«تعلّمتها» تعني أنك تذكّرت الكلمة بعد ثلاثة أسابيع أو أكثر."), Object.assign(el("p", "note", syncText), { id: "sync" }));
+  lib.append(el("h2", "", "كل الكلمات"), find, list); drawList(list);
+  show("home", side, lib);
+}
+let optsOpen = false;
+const stateOf = (w) => { const p = P[w.id]; return !p ? ["new", "جديدة"] : S.isLearned(p) ? ["ok", "تعلّمتها"] : S.isDue(p) ? ["due", "مستحقّة"] : ["mid", "قيد التعلّم"]; };
+function drawList(box) {
+  const q = query.trim().toLowerCase(), hit = mine().filter((w) => !q || w.w.toLowerCase().includes(q) || w.ar.includes(q));
+  if (q) hit.sort((a, b) => b.w.toLowerCase().startsWith(q) - a.w.toLowerCase().startsWith(q));
+  const rows = hit.slice(0, shown).map((w) => { const b = btn("", "row", () => one(w.id)), [k, t] = stateOf(w), n = el("b", "", w.w); n.dir = "ltr"; n.lang = "en"; b.append(n, el("span", `state ${k}`, t)); return b; });
+  if (!hit.length) rows.push(el("p", "note", "لا توجد كلمة بهذا البحث. جرّب جزءاً أقصر منها."));
+  if (hit.length > shown) rows.push(btn(`أظهر المزيد (باقي ${num(hit.length - shown)})`, "tool wide", () => { shown += 60; drawList(box); }));
+  box.replaceChildren(...rows);
+}
+function one(id) {
+  const w = byId.get(id), c = card(), f = el("div", "foot"), p = P[id];
+  back(w, c);
+  if (p) f.append(btn(p.known ? "أعدها إلى المراجعة" : "نسيتها: أعدها إلى المراجعة", "cap", () => { const q = { ...p }; delete q.known; keep(id, { ...S.rate(q, "again"), due: S.dayOf() }); home(); }));
+  else f.append(btn("أضفها إلى مراجعتي", "key", () => { keep(id, S.rate(null, "again")); home(); }));
+  show("one", topBar(home, stateOf(w)[1]), c, f); say(spoken(w));
+  onKey = (e) => { if (e.key === "Escape") home(); };
+}
+
+// ───── fast browse: right = I know it (back tomorrow, then further away) · left = I don't ─────
+let flip = null;
+function browse() { const ids = mine().filter((w) => !P[w.id]).map((w) => w.id); flip = { ids, i: 0, yes: 0, no: 0, last: null }; drawFlip(); }
+function drawFlip() {
+  const f = flip, id = f.ids[f.i];
+  const undo = btn("تراجع", "tool", () => { const l = f.last; if (!l) return; f.i--; f[l.side === "no" ? "no" : "yes"]--; f.last = null; keep(l.id, { gone: 1, at: Date.now() }); drawFlip(); }); undo.disabled = !f.last;
+  const top = topBar(home, `أعرفها ${num(f.yes)} · لا أعرفها ${num(f.no)} · باقي ${num(f.ids.length - f.i)}`, undo);
+  if (id === undefined) return show("done", top, el("h2", "", "أنهيت تصفّح هذه الكلمات"), el("p", "note", "ستعود إليك في موعد مراجعتها."), btn("رجوع", "key", home));
+  const w = byId.get(id), c = card("flip"); back(w, c); ahead(f.ids.slice(f.i + 1, f.i + 25));
+  let gone = false;
+  const go = (side) => {
+    if (gone) return; gone = true; c.classList.add(side === "no" ? "left" : "right");
+    keep(id, side === "done" ? S.known(null) : S.rate(null, side === "no" ? "again" : "hard"));
+    f[side === "no" ? "no" : "yes"]++; f.last = { id, side }; f.i++; setTimeout(() => { if (flip === f) drawFlip(); }, 140);
+  };
+  let x0 = null, dx = 0;
+  c.onpointerdown = (e) => { if (e.target.closest("button, a")) return; x0 = e.clientX; dx = 0; };
+  c.onpointermove = (e) => { if (x0 === null) return; dx = e.clientX - x0; if (Math.abs(dx) > 8) c.setPointerCapture(e.pointerId); c.style.transform = `translateX(${dx}px) rotate(${dx / 30}deg)`; c.dataset.side = dx > 70 ? "yes" : dx < -70 ? "no" : ""; };
+  c.onpointerup = c.onpointercancel = (e) => { if (x0 === null) return; x0 = null; c.style.transform = ""; c.dataset.side = ""; if (e.type === "pointerup" && Math.abs(dx) > 70) go(dx > 0 ? "yes" : "no"); };
+  const row = el("div", "two"); row.dir = "ltr"; row.append(btn("لا أعرفها", "cap", () => go("no")), btn("أعرفها", "key", () => go("yes")));
+  const foot = el("div", "foot"); foot.append(row, btn("أعرفها تماماً: لا تُظهرها بعد", "tool wide", () => go("done")));
+  show("flip", top, c, foot);
+  onKey = (e) => { if (e.key === "ArrowRight") go("yes"); else if (e.key === "ArrowLeft") go("no"); else if (e.key === "Escape") home(); };
+}
+
+// ───── a round: look at the picture, recall the word, then Again / Hard / Good ─────
+let run = null;
+function start(more) {
+  const p = plan(more), q = p.due.map((id) => ({ id })), every = p.fresh.length ? Math.max(1, Math.round(q.length / p.fresh.length)) : 0, out = [], f = [...p.fresh];
+  q.forEach((x, i) => { out.push(x); if (every && (i + 1) % every === 0 && f.length) out.push({ id: f.shift(), fresh: 1 }); });
+  for (const id of f) out.push({ id, fresh: 1 });
+  run = { q: out, i: 0, graded: [], right: 0, again: 0 }; draw();
+}
+const later = (x) => run.q.splice(Math.min(run.q.length, run.i + 1 + GAP), 0, x);
+function draw() {
+  const r = run, step = r.q[r.i];
+  const top = topBar(home, step ? `بطاقة ${num(r.i + 1)} من ${num(r.q.length)}` : "انتهت الجولة");
+  if (!step) {
+    const p = plan(), n = p.due.length + p.fresh.length;
+    onKey = null;
+    return show("done", top, el("h2", "", `تذكّرت ${num(r.right)} من ${num(r.right + r.again)}`), el("p", "note", r.again ? "الكلمات التي نسيتها تعود إليك غداً." : "كل كلمة تعود إليك قبل أن تنساها."), btn(n ? "جولة أخرى" : "رجوع", "key", n ? () => start() : home), ...(n ? [btn("رجوع", "cap", home)] : []));
+  }
+  const w = byId.get(step.id); ahead(r.q.slice(r.i + 1, r.i + 6).map((x) => x.id));
+  if (step.fresh) { // first meeting: learn it; the test comes a few cards later
+    const c = card(), foot = el("div", "foot"); c.append(el("p", "kind", "New word")); back(w, c);
+    const ok = () => { later({ id: w.id, test: 1 }); r.i++; draw(); };
+    foot.append(btn("فهمتها. اختبرني بعد قليل", "key", ok), btn("أعرفها تماماً: لا تُظهرها بعد", "tool wide", () => { keep(w.id, S.known(P[w.id])); r.i++; draw(); }));
+    show("run", top, c, foot); say(spoken(w), w.x); onKey = (e) => { if (e.key === "Enter") { e.preventDefault(); ok(); } }; return;
+  }
+  const c = card(), foot = el("div", "foot"); let hinted = false;
+  c.append(el("p", "kind", step.again ? "Again" : step.test ? "Do you remember it?" : "Review"), picture(w), el("p", "def", w.d), sentence(w, true));
+  const form = el("form", "answer"), inp = el("input"); inp.id = "answer"; inp.placeholder = "Type the word"; inp.setAttribute("aria-label", "Type the word"); inp.autocomplete = "off"; inp.autocapitalize = "off"; inp.spellcheck = false; inp.dir = "ltr"; inp.enterKeyHint = "done";
+  const ok = el("button", "key", "تحقّق"); ok.type = "submit"; form.append(inp, ok); form.onsubmit = (e) => { e.preventDefault(); reveal(inp.value.trim() ? S.check(w, inp.value) : "skip", inp.value.trim()); };
+  const tools = el("div", "tools"), pick = el("div", "picks"); pick.dir = "ltr";
+  const hint = btn("تلميح", "cap", () => { hinted = true; const t = spoken(w); inp.value = ""; inp.placeholder = t.split(" ").map((x) => x[0] + "_".repeat(Math.max(0, x.length - 1))).join(" "); hint.disabled = true; });
+  const some = btn("خيارات", "cap", () => { hinted = true; inp.blur(); some.disabled = true; pick.replaceChildren(...choices(w).map((x) => btn(spoken(x), "cap", () => reveal(x.id === w.id ? "right" : "wrong", spoken(x))))); });
+  tools.append(hint, some, btn("أرني", "cap", () => reveal("skip", "")));
+  foot.append(pick, form, tools); show("run", top, c, foot); if (!TOUCH) inp.focus({ preventScroll: true });
+  onKey = null;
+  function reveal(v, said) {
+    const c = card(), foot = el("div", "foot"), best = v === "right" ? (hinted ? "hard" : "good") : v === "close" ? "hard" : "again";
+    if (v !== "skip") c.append(el("p", `verdict ${v}`, v === "right" ? "Right" : v === "close" ? `Almost: you wrote “${said}”` : `Not this time: you answered “${said}”`));
+    back(w, c);
+    const g = el("div", "grades"); g.dir = "ltr";
+    for (const [k, t] of [["again", "Again"], ["hard", "Hard"], ["good", "Good"]]) { const b = btn("", k === best ? "key" : "cap", () => grade(k)); b.append(el("b", "", t), el("small", "", k === "again" ? "soon" : S.inWords(S.rate(P[w.id], k).interval))); g.append(b); }
+    foot.append(g); show("run", top, c, foot); say(spoken(w)); if (!TOUCH) $(".key", g).focus({ preventScroll: true });
+    onKey = (e) => { const k = { 1: "again", 2: "hard", 3: "good" }[e.key]; if (k) grade(k); };
+  }
+  function grade(k) {
+    if (!r.graded.includes(w.id)) { r.graded.push(w.id); keep(w.id, S.rate(P[w.id], k)); if (k === "again") r.again++; else r.right++; } // only the first answer sets the date
+    if (k === "again") later({ id: w.id, again: 1 });
+    r.i++; draw();
+  }
+}
+function choices(w) {
+  const t = spoken(w), many = t.includes(" "), near = words.filter((x) => x.id !== w.id && spoken(x).includes(" ") === many && Math.abs(spoken(x).length - t.length) < 4 && spoken(x).slice(0, 5).toLowerCase() !== t.slice(0, 5).toLowerCase() && !(w.sy || "").includes(spoken(x).toLowerCase()));
+  const out = [w]; while (out.length < 4 && near.length) out.push(near.splice(Math.floor(Math.random() * near.length), 1)[0]);
+  return out.map((x) => [Math.random(), x]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+}
+
+document.addEventListener("keydown", (e) => { if (!e.target.matches?.("input") && !(e.key === "Enter" && e.target.matches?.("button"))) onKey?.(e); });
+async function boot(saved) {
+  const get = async (f) => { const r = await fetch(f); if (!r.ok) throw new Error(f); return r.json(); };
+  try { words = await get("words.json"); } catch { root.replaceChildren(el("p", "note", "لم تُحمّل الكلمات. تحقّق من الاتصال ثم أعد فتح الصفحة.")); return; }
+  try { pics = await get("pics.json"); } catch { /* the cards work without pictures */ }
+  byId = new Map(words.map((w) => [w.id, w])); sift(local.get(KEY)); prefs = { ...prefs, ...local.get(PREFS) };
+  if (saved?.run?.q?.length) { run = saved.run; draw(); } else if (saved?.flip) { flip = saved.flip; drawFlip(); } else home();
+  connect().catch(() => {});
+}
+const hot = window.claude?.hot;
+hot?.snapshot?.(() => ({ run: screen === "run" ? run : null, flip: screen === "flip" ? flip : null }));
+if (hot?.ready) hot.ready(boot); else boot(hot?.data);
