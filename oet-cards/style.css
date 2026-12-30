@@ -63,6 +63,9 @@ mark{background:linear-gradient(transparent 35%,var(--mark) 35%,var(--mark) 92%,
 .tools,.grades{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .two,.picks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.picks{font-family:var(--en)}.picks:empty{display:none}
 .grades button{min-height:58px;font-family:var(--en)}.grades b{display:block;line-height:1.2}.grades small{font-size:13px;font-weight:400}
+.race{display:flex;align-items:center;justify-content:center;gap:8px}.race svg{flex:none}.both{grid-column:1/-1}
+.clock{height:8px;border-radius:4px;background:var(--fill);overflow:hidden}.clock i{display:block;height:100%;background:var(--key);transform-origin:left;animation:clock linear forwards}@keyframes clock{to{transform:scaleX(0)}}
+.slow{border-top:1px solid var(--line);font-family:var(--en)}.slow p{margin:0;padding:8px 0;border-bottom:1px solid var(--line)}.slow .ear{margin-right:10px}
 .verdict{margin:0;font-size:18px;font-weight:700}.verdict.right{color:var(--ok)}.verdict.wrong{color:var(--bad)}
 .card.flip{touch-action:pan-y;user-select:none;-webkit-user-select:none;transition:transform .14s,opacity .14s;cursor:grab}
 .card.flip[data-side=yes]{outline:4px solid var(--ok);outline-offset:6px}.card.flip[data-side=no]{outline:4px solid var(--bad);outline-offset:6px}
@@ -70,4 +73,4 @@ mark{background:linear-gradient(transparent 35%,var(--mark) 35%,var(--mark) 92%,
 body:has(.run,.flip,.one) :is(header,footer){display:none}
 @media(min-width:860px){.home{grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:48px}}
 @media(max-height:700px){.pic{max-height:34dvh}.word{font-size:27px}.def{font-size:18px}.sentence{font-size:17px}}
-@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media(prefers-reduced-motion:reduce){*:not(.clock i){animation:none!important;transition:none!important}}

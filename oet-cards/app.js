@@ -59,19 +59,35 @@ async function connect() {
 }
 const typing = () => !!document.activeElement?.matches?.("input");
 
-// ───── sound: the device's own British voice ─────
+// ───── sound: a recorded clip per word (audio/w<id>.mp3) and per sentence (audio/x<id>.mp3); the device's own voice only if a clip is missing ─────
 let voice = null;
 const synth = window.speechSynthesis;
-const pickVoice = () => { const v = synth?.getVoices() || []; voice = v.find((x) => x.lang === "en-GB" && /Daniel|Serena|Kate|Google|Sonia/.test(x.name)) || v.find((x) => x.lang === "en-GB") || v.find((x) => /^en/.test(x.lang)) || null; };
+const pickVoice = () => { const v = synth?.getVoices() || []; voice = v.find((x) => x.lang === "en-US") || v.find((x) => /^en/.test(x.lang)) || null; };
 if (synth) { pickVoice(); synth.addEventListener?.("voiceschanged", pickVoice); }
-const say = (...parts) => {
-  if (!synth) return;
-  synth.cancel();
-  for (const t of parts) { const u = new SpeechSynthesisUtterance(t); u.lang = voice?.lang || "en-GB"; if (voice) u.voice = voice; u.rate = 0.92; synth.speak(u); }
+try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch { /* older iOS */ } // heard with the silent switch on too
+const player = new Audio(); player.preload = "auto"; // one element for everything: iOS lets it play later once a tap has played it
+const clips = new Map(); // clip name → blob address, loaded before it is needed
+const clipUrl = (n) => `audio/${n}.mp3`;
+const hearAhead = (...names) => { for (const n of names) if (!clips.has(n)) { clips.set(n, ""); fetch(clipUrl(n)).then((r) => (r.ok ? r.blob() : Promise.reject())).then((b) => clips.set(n, URL.createObjectURL(b)), () => clips.delete(n)); } };
+const speak = (t) => { if (!synth) return; synth.cancel(); const u = new SpeechSynthesisUtterance(t); u.lang = voice?.lang || "en-US"; if (voice) u.voice = voice; u.rate = 0.92; synth.speak(u); };
+let turn = 0;
+/** say(w, "w") the word · say(w, "x") the sentence · say(w, "w", "x") both */
+const say = (w, ...what) => {
+  const me = ++turn; synth?.cancel(); player.pause();
+  const next = () => {
+    const k = what.shift(); if (!k || me !== turn) return;
+    let failed = false;
+    const spare = () => { if (failed || me !== turn) return; failed = true; speak(k === "x" ? w.x : spoken(w)); };
+    player.onended = next; player.onerror = spare;
+    player.src = clips.get(k + w.id) || clipUrl(k + w.id);
+    player.play().catch((e) => { if (e.name === "NotSupportedError") spare(); }); // blocked before the first tap, or cut by the next one: stay quiet
+  };
+  next();
 };
+const hush = () => { turn++; player.pause(); synth?.cancel(); };
 const spoken = (w) => S.formsOf(w.w)[0];
 const ICON = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></svg>';
-const ear = (label, ...parts) => { const b = btn("", "ear", () => say(...parts)); b.innerHTML = ICON; b.setAttribute("aria-label", label); return b; };
+const ear = (label, w, k) => { const b = btn("", "ear", () => say(w, k)); b.innerHTML = ICON; b.setAttribute("aria-label", label); return b; };
 
 // ───── a card's parts ─────
 const sheetUrl = (n) => `pics/s${String(n).padStart(3, "0")}.jpg`;
@@ -105,8 +121,8 @@ function arabic(w) {
 }
 const card = (cls = "") => { const c = el("article", `card ${cls}`); c.dir = "ltr"; c.lang = "en"; return c; };
 function back(w, c) {
-  const head = el("div", "head"); head.append(el("h2", "word", w.w), ear("استمع إلى الكلمة", spoken(w)));
-  const s = sentence(w, false); s.append(" ", ear("استمع إلى الجملة", w.x));
+  const head = el("div", "head"); head.append(el("h2", "word", w.w), ear("استمع إلى الكلمة", w, "w"));
+  const s = sentence(w, false); s.append(" ", ear("استمع إلى الجملة", w, "x"));
   c.append(head, picture(w, true), el("p", "def", w.d), s);
   if (w.sy) { const p = el("p", "similar"); p.append(el("b", "", "Similar: "), w.sy); c.append(p); }
   c.append(arabic(w));
@@ -138,7 +154,7 @@ function plan(more = false) {
 // ───── home ─────
 let query = "", shown = 30;
 function home() {
-  onKey = null; run = null; flip = null;
+  onKey = null; run = null; flip = null; quick = null; hush();
   const c = counts(), p = plan(), n = p.due.length + p.fresh.length;
   const stats = el("div", "stats");
   for (const [v, t, k] of [[c.learned, "تعلّمتها", "ok"], [c.learning, "قيد التعلّم", ""], [c.fresh, "جديدة", ""]]) { const s = el("div", k); s.append(el("b", "", num(v)), el("span", "", t)); stats.append(s); }
@@ -147,6 +163,8 @@ function home() {
   const go = btn(n ? `ابدأ: ${num(p.due.length)} مراجعة و${num(p.fresh.length)} جديدة` : c.fresh && p.waiting === 0 ? "أنهيت بطاقات اليوم. خذ كلمات أخرى" : "أنهيت بطاقات اليوم", "key", () => start(!n));
   go.disabled = !n && !c.fresh;
   const look = btn("تصفّح سريع: أعرفها أو لا أعرفها", "cap", browse); look.disabled = !c.fresh;
+  const fast = quickSet(), race = btn("", "cap", () => startQuick()); race.innerHTML = WATCH; race.classList.add("race"); race.disabled = !fast.length;
+  race.append(fast.length ? `جولة سرعة: ${wordsOf(fast.length)}، قل كل كلمة خلال ${QUICK_SEC} ثوانٍ` : "جولة سرعة: تُفتح بعد أول كلمة تتذكّرها");
   const seg = (title, items, now, set) => {
     const f = el("fieldset", "seg"); f.append(el("legend", "", title));
     for (const [v, t] of items) { const b = btn(t, v === now ? "on" : "", () => { set(v); savePrefs(); home(); }); b.setAttribute("aria-pressed", String(v === now)); f.append(b); }
@@ -159,7 +177,7 @@ function home() {
   const find = el("input"); find.id = "find"; find.type = "search"; find.placeholder = "ابحث بالإنجليزية أو العربية"; find.setAttribute("aria-label", "ابحث في الكلمات"); find.value = query; find.dir = "auto"; find.autocapitalize = "off";
   const list = el("div", "list"); find.oninput = () => { query = find.value; shown = 30; drawList(list); };
   const side = el("section", "side"), lib = el("section", "lib");
-  side.append(stats, bar, go, look, seg("أيّ كلمات؟", Object.entries(GROUPS).map(([k, t]) => [+k, t]), prefs.group, (v) => { prefs.group = v; shown = 30; }), opts,
+  side.append(stats, bar, go, look, race, seg("أيّ كلمات؟", Object.entries(GROUPS).map(([k, t]) => [+k, t]), prefs.group, (v) => { prefs.group = v; shown = 30; }), opts,
     el("p", "note", p.waiting > PILE ? `لديك ${num(p.waiting)} مراجعة منتظرة، فلن تُضاف كلمات جديدة حتى تنزل إلى ${PILE} أو أقل.` : "«تعلّمتها» تعني أنك تذكّرت الكلمة بعد ثلاثة أسابيع أو أكثر."), Object.assign(el("p", "note", syncText), { id: "sync" }));
   lib.append(el("h2", "", "كل الكلمات"), find, list); drawList(list);
   show("home", side, lib);
@@ -179,7 +197,7 @@ function one(id) {
   back(w, c);
   if (p) f.append(btn(p.known ? "أعدها إلى المراجعة" : "نسيتها: أعدها إلى المراجعة", "cap", () => { const q = { ...p }; delete q.known; keep(id, { ...S.rate(q, "again"), due: S.dayOf() }); home(); }));
   else f.append(btn("أضفها إلى مراجعتي", "key", () => { keep(id, S.rate(null, "again")); home(); }));
-  show("one", topBar(home, stateOf(w)[1]), c, f); say(spoken(w));
+  show("one", topBar(home, stateOf(w)[1]), c, f); say(w, "w");
   onKey = (e) => { if (e.key === "Escape") home(); };
 }
 
@@ -187,7 +205,7 @@ function one(id) {
 let flip = null;
 function browse() { const ids = mine().filter((w) => !P[w.id]).map((w) => w.id); flip = { ids, i: 0, yes: 0, no: 0, last: null }; drawFlip(); }
 function drawFlip() {
-  const f = flip, id = f.ids[f.i];
+  const f = flip, id = f.ids[f.i]; hush(); if (id !== undefined) hearAhead("w" + id, "x" + id);
   const undo = btn("تراجع", "tool", () => { const l = f.last; if (!l) return; f.i--; f[l.side === "no" ? "no" : "yes"]--; f.last = null; keep(l.id, { gone: 1, at: Date.now() }); drawFlip(); }); undo.disabled = !f.last;
   const top = topBar(home, `أعرفها ${num(f.yes)} · لا أعرفها ${num(f.no)} · باقي ${num(f.ids.length - f.i)}`, undo);
   if (id === undefined) return show("done", top, el("h2", "", "أنهيت تصفّح هذه الكلمات"), el("p", "note", "ستعود إليك في موعد مراجعتها."), btn("رجوع", "key", home));
@@ -225,12 +243,12 @@ function draw() {
     onKey = null;
     return show("done", top, el("h2", "", `تذكّرت ${num(r.right)} من ${num(r.right + r.again)}`), el("p", "note", r.again ? "الكلمات التي نسيتها تعود إليك غداً." : "كل كلمة تعود إليك قبل أن تنساها."), btn(n ? "جولة أخرى" : "رجوع", "key", n ? () => start() : home), ...(n ? [btn("رجوع", "cap", home)] : []));
   }
-  const w = byId.get(step.id); ahead(r.q.slice(r.i + 1, r.i + 6).map((x) => x.id));
+  const w = byId.get(step.id); ahead(r.q.slice(r.i + 1, r.i + 6).map((x) => x.id)); hearAhead(...r.q.slice(r.i, r.i + 3).flatMap((x) => ["w" + x.id, "x" + x.id]));
   if (step.fresh) { // first meeting: learn it; the test comes a few cards later
     const c = card(), foot = el("div", "foot"); c.append(el("p", "kind", "New word")); back(w, c);
     const ok = () => { later({ id: w.id, test: 1 }); r.i++; draw(); };
     foot.append(btn("فهمتها. اختبرني بعد قليل", "key", ok), btn("أعرفها تماماً: لا تُظهرها بعد", "tool wide", () => { keep(w.id, S.known(P[w.id])); r.i++; draw(); }));
-    show("run", top, c, foot); say(spoken(w), w.x); onKey = (e) => { if (e.key === "Enter") { e.preventDefault(); ok(); } }; return;
+    show("run", top, c, foot); say(w, "w", "x"); onKey = (e) => { if (e.key === "Enter") { e.preventDefault(); ok(); } }; return;
   }
   const c = card(), foot = el("div", "foot"); let hinted = false;
   c.append(el("p", "kind", step.again ? "Again" : step.test ? "Do you remember it?" : "Review"), picture(w), el("p", "def", w.d), sentence(w, true));
@@ -248,7 +266,7 @@ function draw() {
     back(w, c);
     const g = el("div", "grades"); g.dir = "ltr";
     for (const [k, t] of [["again", "Again"], ["hard", "Hard"], ["good", "Good"]]) { const b = btn("", k === best ? "key" : "cap", () => grade(k)); b.append(el("b", "", t), el("small", "", k === "again" ? "soon" : S.inWords(S.rate(P[w.id], k).interval))); g.append(b); }
-    foot.append(g); show("run", top, c, foot); say(spoken(w)); if (!TOUCH) $(".key", g).focus({ preventScroll: true });
+    foot.append(g); show("run", top, c, foot); say(w, "w"); if (!TOUCH) $(".key", g).focus({ preventScroll: true });
     onKey = (e) => { const k = { 1: "again", 2: "hard", 3: "good" }[e.key]; if (k) grade(k); };
   }
   function grade(k) {
@@ -256,6 +274,61 @@ function draw() {
     if (k === "again") later({ id: w.id, again: 1 });
     r.i++; draw();
   }
+}
+
+// ───── speed round («Sada» has the same): picture and definition only, a few seconds to SAY the word. It trains speed: review dates do not change ─────
+const QUICK_N = 12, QUICK_SEC = 4, QUICK_AGAIN_SEC = 3, QUICK_GAP = 4, TIMES = "oet-cards:times", LAST = "oet-cards:quick";
+const WATCH = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 13.5V9.5M9.5 2.5h5M12 2.5V6M18.5 6.5l1.2 1.2"/></svg>';
+const wordsOf = (n) => (n === 1 ? "كلمة واحدة" : n === 2 ? "كلمتان" : `${n} ${n <= 10 ? "كلمات" : "كلمة"}`);
+let quick = null;
+/** Words remembered at least once: missed last time, then never timed, then the slowest, then the fast ones. */
+function quickSet(sec = QUICK_SEC) {
+  const t = local.get(TIMES) || {}, rank = (id) => (t[id] === -1 ? 0 : !t[id] ? 1 : t[id] > sec * 1000 ? 2 : 3);
+  return mine().filter((w) => { const p = P[w.id]; return p && !p.known && p.reps && (p.reps > 1 || p.s > 1); })
+    .map((w) => [rank(w.id), w.id]).sort((a, b) => a[0] - b[0] || (a[0] === 2 ? t[b[1]] - t[a[1]] : 0) || (P[b[1]].at || 0) - (P[a[1]].at || 0)).slice(0, QUICK_N).map((x) => x[1]);
+}
+function startQuick(ids = quickSet(), sec = QUICK_SEC) { if (!ids.length) return home(); quick = { ids, sec, q: ids.map((id) => ({ id })), i: 0, answers: [] }; drawQuick(); }
+function drawQuick() {
+  const r = quick, step = r.q[r.i]; hush(); onKey = null;
+  if (!step) return quickDone();
+  const w = byId.get(step.id), c = card(), foot = el("div", "foot"), row = el("div", "two"), limit = r.sec * 1000;
+  ahead(r.q.slice(r.i, r.i + 5).map((x) => x.id)); hearAhead(...r.q.slice(r.i, r.i + 3).map((x) => "w" + x.id));
+  const bar = el("div", "clock"), fill = el("i"); fill.style.animationDuration = `${r.sec}s`; bar.append(fill);
+  c.append(bar, picture(w), el("p", "def", w.d)); row.dir = "ltr";
+  let t0 = performance.now(), done = false; const art = pics.items[w.id];
+  if (art) { fill.style.animationPlayState = "paused"; const go = () => { if (done) return; t0 = performance.now(); fill.style.animationPlayState = "running"; }; sheet(art.s).then(go, go); } // the clock waits for the picture
+  const next = (ms, right) => {
+    if (quick !== r) return;
+    if (!step.again) {
+      r.answers.push({ id: w.id, ms, right }); local.set(TIMES, { ...local.get(TIMES), [w.id]: right ? Math.max(1, Math.round(ms)) : -1 });
+      if (!right || ms > limit) r.q.splice(Math.min(r.q.length, r.i + 1 + QUICK_GAP), 0, { id: w.id, again: 1 });
+    }
+    r.i++; drawQuick();
+  };
+  const reveal = (said) => {
+    if (done || quick !== r) return; done = true;
+    const ms = performance.now() - t0, head = el("div", "head"); fill.style.animationPlayState = "paused";
+    head.append(el("h2", "word", w.w), ear("استمع إلى الكلمة", w, "w")); bar.after(head); say(w, "w");
+    if (said) {
+      c.append(el("p", `verdict ${ms > limit ? "wrong" : "right"}`, `${(ms / 1000).toFixed(1)} s${ms > limit ? " · late" : ""}`));
+      row.replaceChildren(btn("ليست هي", "cap", () => next(ms, false)), btn("هي نفسها", "key", () => next(ms, true)));
+    } else row.replaceChildren(btn("التالي", "key both", () => next(ms, false)));
+    onKey = (e) => { if (e.key === "Escape") home(); else if (e.key === "ArrowRight" || e.key === "Enter" || e.key === " ") { e.preventDefault(); next(ms, said); } else if (e.key === "ArrowLeft") next(ms, false); };
+  };
+  row.append(btn("لم تخطر", "cap", () => reveal(false)), btn("قلتها", "key", () => reveal(true)));
+  foot.append(row); if (!r.i) foot.prepend(el("p", "note", "قل الكلمة بصوت عالٍ، واضغط «قلتها» في اللحظة نفسها. مواعيد مراجعتك لا تتغيّر."));
+  show("run", topBar(home, `جولة سرعة · ${r.i + 1} من ${r.q.length}${step.again ? " · مرة أخرى" : ""}`), c, foot);
+  onKey = (e) => { if (e.key === "Escape") home(); else if (e.key === "ArrowRight" || e.key === "Enter" || e.key === " ") { e.preventDefault(); reveal(true); } else if (e.key === "ArrowLeft") reveal(false); };
+}
+function quickDone() {
+  const r = quick, limit = r.sec * 1000, ok = r.answers.filter((a) => a.right), fast = ok.filter((a) => a.ms <= limit).length, late = ok.length - fast, miss = r.answers.length - ok.length;
+  const avg = ok.length ? ok.reduce((n, a) => n + a.ms, 0) / ok.length : 0, last = local.get(LAST), secs = (ms) => (ms / 1000).toFixed(1);
+  local.set(LAST, { avg });
+  const slow = [...r.answers.filter((a) => !a.right), ...ok.filter((a) => a.ms > limit).sort((a, b) => b.ms - a.ms)].slice(0, 5), list = el("div", "slow"); list.dir = "ltr"; list.lang = "en";
+  for (const a of slow) { const w = byId.get(a.id), p = el("p"); p.append(ear("استمع إلى الكلمة", w, "w"), el("b", "", w.w), ` ${w.d}`); list.append(p); }
+  show("done", topBar(home, "انتهت جولة السرعة"), el("h2", "", `${fast} من ${r.answers.length} خطرت خلال ${r.sec} ثوانٍ`),
+    el("p", "note", [avg && `معدّل الوقت: ${secs(avg)} ثانية${last?.avg ? ` (الجولة السابقة: ${secs(last.avg)})` : ""}`, late && `خطرت متأخرة: ${late}`, miss && `لم تخطر: ${miss}`].filter(Boolean).join(" · ")),
+    ...(slow.length ? [list] : []), btn(`الكلمات نفسها مرة أخرى، خلال ${QUICK_AGAIN_SEC} ثوانٍ`, "key", () => startQuick(r.ids, QUICK_AGAIN_SEC)), btn("رجوع", "cap", home));
 }
 function choices(w) {
   const t = spoken(w), many = t.includes(" "), near = words.filter((x) => x.id !== w.id && spoken(x).includes(" ") === many && Math.abs(spoken(x).length - t.length) < 4 && spoken(x).slice(0, 5).toLowerCase() !== t.slice(0, 5).toLowerCase() && !(w.sy || "").includes(spoken(x).toLowerCase()));
