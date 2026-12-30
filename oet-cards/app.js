@@ -67,7 +67,7 @@ if (synth) { pickVoice(); synth.addEventListener?.("voiceschanged", pickVoice); 
 try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch { /* older iOS */ } // heard with the silent switch on too
 const player = new Audio(); player.preload = "auto"; // one element for everything: iOS lets it play later once a tap has played it
 const clips = new Map(); // clip name → blob address, loaded before it is needed
-const clipUrl = (n) => `audio/${n}.mp3`;
+const clipUrl = (n) => `audio/${n}.mp3?v=2`;
 const hearAhead = (...names) => { for (const n of names) if (!clips.has(n)) { clips.set(n, ""); fetch(clipUrl(n)).then((r) => (r.ok ? r.blob() : Promise.reject())).then((b) => clips.set(n, URL.createObjectURL(b)), () => clips.delete(n)); } };
 const speak = (t) => { if (!synth) return; synth.cancel(); const u = new SpeechSynthesisUtterance(t); u.lang = voice?.lang || "en-US"; if (voice) u.voice = voice; u.rate = 0.92; synth.speak(u); };
 let turn = 0;
