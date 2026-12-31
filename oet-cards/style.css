@@ -74,3 +74,5 @@ body:has(.run,.flip,.one) :is(header,footer){display:none}
 @media(min-width:860px){.home{grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:48px}}
 @media(max-height:700px){.pic{max-height:34dvh}.word{font-size:27px}.def{font-size:18px}.sentence{font-size:17px}}
 @media(prefers-reduced-motion:reduce){*:not(.clock i){animation:none!important;transition:none!important}}
+
+.decks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.decks button{display:grid;justify-items:start;text-align:start;gap:0;min-height:88px;padding:10px 12px;border:1px solid var(--edge);border-radius:6px;background:var(--bg)}.decks b{font-size:18px;line-height:1.4}.decks bdi{font-family:var(--en);font-size:14px}.decks small{color:var(--muted);font-size:13px}.decks .on{background:var(--mark);border:2px solid var(--ink);padding:9px 11px}.decks .on small{color:inherit}

@@ -1,16 +1,17 @@
 // OET picture cards: the page. Words: words.json · pictures: pics.json + pics/*.jpg (sheets) · schedule: srs.js
-import * as S from "./srs.js";
+import * as S from "./srs.js?v=3";
 const $ = (s, r = document) => r.querySelector(s);
 const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text != null) x.textContent = text; return x; };
 const btn = (text, cls, fn) => { const b = el("button", cls, text); b.type = "button"; b.onclick = fn; return b; };
 const num = (n) => Number(n).toLocaleString("en");
 const TOUCH = matchMedia("(pointer: coarse)").matches;
 const root = $("#app");
+const DECKS = { r: ["ملف القراءة", "Reading"], l: ["ملف الاستماع", "Listening"] }; // one deck per file: its own words, numbers, rounds and search
 const GROUPS = { 0: "كل الكلمات", 1: "من امتحانات سابقة", 2: "من نماذج التدريب", 3: "كلمات إضافية" };
 const NEW = [5, 10, 20, 30, 0], REVIEWS = [10, 20, 50, 0], ROUND = 20, GAP = 3, PILE = 50;
 
 let words = [], byId = new Map(), pics = { cols: 1, rows: 1, items: {} };
-let P = {}, T = {}, prefs = { group: 0, per: 20, reviews: 0, ar: false }, screen = null, onKey = null;
+let P = {}, T = {}, prefs = { deck: "r", group: 0, per: 20, reviews: 0, ar: false }, screen = null, onKey = null;
 
 // ───── what is kept: at once in this browser, and in the page's own private store so every device has it ─────
 const KEY = "oet-cards:1", PREFS = "oet-cards:prefs", CHUNK = 100;
@@ -45,7 +46,7 @@ async function connect() {
   if (!me) return;
   const at = (n) => db.doc(`data/users/${me}/p${String(n).padStart(2, "0")}`);
   const pull = async () => {
-    const got = await Promise.all(Array.from({ length: chunkOf(words.length - 1) + 1 }, (_, n) => at(n).get()));
+    const got = await Promise.all([...new Set(words.map((w) => chunkOf(w.id)))].map((n) => at(n).get()));
     let theirs = {};
     for (const s of got) if (s.exists) { try { Object.assign(theirs, JSON.parse(s.data().w)); } catch { /* not ours */ } }
     const mine = { ...P, ...T }; sift(S.merge(theirs, mine)); local.set(KEY, { ...P, ...T });
@@ -67,7 +68,7 @@ if (synth) { pickVoice(); synth.addEventListener?.("voiceschanged", pickVoice); 
 try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch { /* older iOS */ } // heard with the silent switch on too
 const player = new Audio(); player.preload = "auto"; // one element for everything: iOS lets it play later once a tap has played it
 const clips = new Map(); // clip name → blob address, loaded before it is needed
-const clipUrl = (n) => `audio/${n}.mp3?v=2`;
+const clipUrl = (n) => `audio/${n[0]}${byId.get(+n.slice(1))?.src ?? n.slice(1)}.mp3?v=2`; // src: the same card in the other file, whose clips are used
 const hearAhead = (...names) => { for (const n of names) if (!clips.has(n)) { clips.set(n, ""); fetch(clipUrl(n)).then((r) => (r.ok ? r.blob() : Promise.reject())).then((b) => clips.set(n, URL.createObjectURL(b)), () => clips.delete(n)); } };
 const speak = (t) => { if (!synth) return; synth.cancel(); const u = new SpeechSynthesisUtterance(t); u.lang = voice?.lang || "en-US"; if (voice) u.voice = voice; u.rate = 0.92; synth.speak(u); };
 let turn = 0;
@@ -131,7 +132,8 @@ const show = (name, ...nodes) => { screen = name; root.className = name; root.re
 const topBar = (close, text, extra) => { const t = el("div", "top"); const x = btn("إغلاق", "tool", close); t.append(x, el("span", "", text)); if (extra) t.append(extra); return t; };
 
 // ───── numbers ─────
-const mine = () => (prefs.group ? words.filter((w) => w.g === prefs.group) : words);
+const deckOf = (w) => (w.g === 4 ? "l" : "r");
+const mine = (deck = prefs.deck) => words.filter((w) => deckOf(w) === deck && (deck === "l" || !prefs.group || w.g === prefs.group));
 function counts(list = mine(), day = S.dayOf()) {
   const c = { total: list.length, fresh: 0, learning: 0, learned: 0, due: 0, newToday: 0, today: 0 };
   for (const w of list) {
@@ -165,6 +167,11 @@ function home() {
   const look = btn("تصفّح سريع: أعرفها أو لا أعرفها", "cap", browse); look.disabled = !c.fresh;
   const fast = quickSet(), race = btn("", "cap", () => startQuick()); race.innerHTML = WATCH; race.classList.add("race"); race.disabled = !fast.length;
   race.append(fast.length ? `جولة سرعة: ${wordsOf(fast.length)}، قل كل كلمة خلال ${QUICK_SEC} ثوانٍ` : "جولة سرعة: تُفتح بعد أول كلمة تتذكّرها");
+  const decks = el("div", "decks"); decks.setAttribute("role", "group"); decks.setAttribute("aria-label", "اختر الملف");
+  for (const [k, [t, en]] of Object.entries(DECKS)) {
+    const list = words.filter((w) => deckOf(w) === k), due = list.filter((w) => S.isDue(P[w.id])).length, b = btn("", k === prefs.deck ? "on" : "", () => { if (k === prefs.deck) return; prefs.deck = k; savePrefs(); query = ""; shown = 30; home(); });
+    const e = el("bdi", "", en); e.lang = "en"; b.append(el("b", "", t), e, el("small", "", `${num(list.length)} كلمة${due ? ` · ${num(due)} للمراجعة` : ""}`)); b.setAttribute("aria-pressed", String(k === prefs.deck)); decks.append(b);
+  }
   const seg = (title, items, now, set) => {
     const f = el("fieldset", "seg"); f.append(el("legend", "", title));
     for (const [v, t] of items) { const b = btn(t, v === now ? "on" : "", () => { set(v); savePrefs(); home(); }); b.setAttribute("aria-pressed", String(v === now)); f.append(b); }
@@ -177,9 +184,9 @@ function home() {
   const find = el("input"); find.id = "find"; find.type = "search"; find.placeholder = "ابحث بالإنجليزية أو العربية"; find.setAttribute("aria-label", "ابحث في الكلمات"); find.value = query; find.dir = "auto"; find.autocapitalize = "off";
   const list = el("div", "list"); find.oninput = () => { query = find.value; shown = 30; drawList(list); };
   const side = el("section", "side"), lib = el("section", "lib");
-  side.append(stats, bar, go, look, race, seg("أيّ كلمات؟", Object.entries(GROUPS).map(([k, t]) => [+k, t]), prefs.group, (v) => { prefs.group = v; shown = 30; }), opts,
+  side.append(decks, stats, bar, go, look, race, ...(prefs.deck === "r" ? [seg("أيّ كلمات؟", Object.entries(GROUPS).map(([k, t]) => [+k, t]), prefs.group, (v) => { prefs.group = v; shown = 30; })] : []), opts,
     el("p", "note", p.waiting > PILE ? `لديك ${num(p.waiting)} مراجعة منتظرة، فلن تُضاف كلمات جديدة حتى تنزل إلى ${PILE} أو أقل.` : "«تعلّمتها» تعني أنك تذكّرت الكلمة بعد ثلاثة أسابيع أو أكثر."), Object.assign(el("p", "note", syncText), { id: "sync" }));
-  lib.append(el("h2", "", "كل الكلمات"), find, list); drawList(list);
+  lib.append(el("h2", "", `كلمات ${DECKS[prefs.deck][0]}`), find, list); drawList(list);
   show("home", side, lib);
 }
 let optsOpen = false;
@@ -331,7 +338,7 @@ function quickDone() {
     ...(slow.length ? [list] : []), btn(`الكلمات نفسها مرة أخرى، خلال ${QUICK_AGAIN_SEC} ثوانٍ`, "key", () => startQuick(r.ids, QUICK_AGAIN_SEC)), btn("رجوع", "cap", home));
 }
 function choices(w) {
-  const t = spoken(w), many = t.includes(" "), near = words.filter((x) => x.id !== w.id && spoken(x).includes(" ") === many && Math.abs(spoken(x).length - t.length) < 4 && spoken(x).slice(0, 5).toLowerCase() !== t.slice(0, 5).toLowerCase() && !(w.sy || "").includes(spoken(x).toLowerCase()));
+  const t = spoken(w), many = t.includes(" "), near = words.filter((x) => deckOf(x) === deckOf(w) && x.id !== w.id && spoken(x).includes(" ") === many && Math.abs(spoken(x).length - t.length) < 4 && spoken(x).slice(0, 5).toLowerCase() !== t.slice(0, 5).toLowerCase() && !(w.sy || "").includes(spoken(x).toLowerCase()));
   const out = [w]; while (out.length < 4 && near.length) out.push(near.splice(Math.floor(Math.random() * near.length), 1)[0]);
   return out.map((x) => [Math.random(), x]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
 }
@@ -339,9 +346,9 @@ function choices(w) {
 document.addEventListener("keydown", (e) => { if (!e.target.matches?.("input") && !(e.key === "Enter" && e.target.matches?.("button"))) onKey?.(e); });
 async function boot(saved) {
   const get = async (f) => { const r = await fetch(f); if (!r.ok) throw new Error(f); return r.json(); };
-  try { words = await get("words.json"); } catch { root.replaceChildren(el("p", "note", "لم تُحمّل الكلمات. تحقّق من الاتصال ثم أعد فتح الصفحة.")); return; }
-  try { pics = await get("pics.json"); } catch { /* the cards work without pictures */ }
-  byId = new Map(words.map((w) => [w.id, w])); sift(local.get(KEY)); prefs = { ...prefs, ...local.get(PREFS) };
+  try { words = (await Promise.all([get("words.json"), get("words-listening.json")])).flat(); } catch { root.replaceChildren(el("p", "note", "لم تُحمّل الكلمات. تحقّق من الاتصال ثم أعد فتح الصفحة.")); return; }
+  try { pics = await get("pics.json?v=3"); } catch { /* the cards work without pictures */ }
+  byId = new Map(words.map((w) => [w.id, w])); sift(local.get(KEY)); prefs = { ...prefs, ...local.get(PREFS) }; if (!DECKS[prefs.deck]) prefs.deck = "r";
   if (saved?.run?.q?.length) { run = saved.run; draw(); } else if (saved?.flip) { flip = saved.flip; drawFlip(); } else home();
   connect().catch(() => {});
 }

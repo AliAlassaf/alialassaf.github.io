@@ -49,10 +49,10 @@ function lev(a, b) {
   return prev[b.length];
 }
 /** «Amend / Amendment», «Oedema (UK) / Edema (US)» → every form that counts as the answer. */
-export const formsOf = (word) => word.replace(/ = .*/, "").replace(/ \((UK|US|IQ)\)/g, "").split(" / ").map((x) => x.trim()).filter(Boolean);
+export const formsOf = (word) => word.replace(/ = .*/, "").replace(/ \([^)]*\)/g, "").split(" / ").map((x) => x.trim()).filter(Boolean);
 /** A typed answer: "right", "close" (a slip of the keyboard) or "wrong". */
 export function check(w, said) {
-  const s = clean(said), all = [...formsOf(w.w), w.gp ? w.x.slice(...w.gp) : ""].map(clean).filter(Boolean);
+  const s = clean(said), all = [...formsOf(w.w), ...[...w.w.matchAll(/ \(([^)]*)\)/g)].map((m) => m[1]).filter((t) => !/^(UK|US|IQ)$/.test(t)), w.gp ? w.x.slice(...w.gp) : ""].map(clean).filter(Boolean);
   if (!s) return "wrong";
   if (all.includes(s)) return "right";
   return all.some((t) => lev(s, t) <= (t.length > 6 ? 2 : t.length > 3 ? 1 : 0)) ? "close" : "wrong";
